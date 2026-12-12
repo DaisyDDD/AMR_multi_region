@@ -1,0 +1,114 @@
+---
+title: "AMR_prediction"
+output: html_document
+date: '2026-12-12'
+---
+
+```{r setup, include=FALSE}
+library(tidyverse)
+library(lubridate)
+
+#load data
+setwd(" ") #change to your own working directory
+micro_positive <- read_csv("micro_positive.csv")
+micro_samples <- read_csv("micro_samples.csv")
+micro_amr <- read_csv("micro_amr.csv")
+patient_details <- read_csv("patient_details.csv")
+antibiotic_courses <- read_csv("antibiotic_courses.csv")
+
+source("functions.R")
+```
+
+
+```{r}
+#bug and abx list
+bugnames = c('Arsenophonus', 'Biostraticola', 'Brenneria', 'Buchnera','Budvicia', 'Buttiauxella', 'Cedecea', 'Chania',
+             'Citrobacter', 'Cosenzaea', 'Cronobacter', 'Dickeya', 'Edwardsiella', 'Enterobacillus', 'Enterobacter',
+             'Erwinia', 'Escherichia', 'Ewingella', 'Franconibacter', 'Gibbsiella', 'Hafnia', 'Izhakiella', 'Klebsiella',
+             'Kluyvera', 'Kosakonia', 'Leclercia', 'Lelliottia', 'Leminorella', 'Limnobaculum', 'Lonsdalea',
+             'Mangrovibacter', 'Metakosakonia', 'Mixta', 'Moellerella', 'Morganella', 'Obesumbacterium', 'Pantoea',
+             'Pectobacterium', 'Phaseolibacter', 'Photorhabdus', 'Phytobacter', 'Plesiomonas', 'Pluralibacter',
+             'Pragia', 'Proteus', 'Providencia', 'Pseudescherichia', 'Pseudocitrobacter', 'Rahnella', 'Raoultella',
+             'Rosenbergiella', 'Rouxiella', 'Saccharobacter', 'Salmonella', 'Samsonia', 'Scandinavium', 'Serratia',
+             'Shigella', 'Shimwellia', 'Siccibacter', 'Sodalis', 'Superficieibacter', 'Tatumella', 'Trabulsiella',
+             'Wigglesworthia', 'Xenorhabdus', 'Yersinia', 'Yokenella')
+
+antibiotic_list = c('amoxicillin', 'cefalexin', 'ceftriaxone',
+                    'ciprofloxacin', 'co-amoxiclav', 'co-trimoxazole', 'ertapenem', 'gentamicin', 'meropenem',
+                    'nitrofurantoin', 'piperacillin-tazobactam', 'trimethoprim')
+
+# list of antibiotics to generate output for
+antibiotic_list_output = c('amoxicillin', 'ceftriaxone',
+                           'ciprofloxacin', 'co-amoxiclav', 'co-trimoxazole', 'ertapenem', 'gentamicin', 'meropenem',
+                           'piperacillin-tazobactam')
+```
+
+
+```{r}
+species_analysis = 1  #whether to include species (1) or not (0)
+start_date='2020-10-01 00:00:00' # change to '2020-10-01 00:00:00' if only look at training data
+end_date='2022-07-01 00:00:00'
+```
+
+generate patient list for prediction
+```{r}
+library(readr)
+tmp_pt_list=df_positive_blood_culture(micro_positive, bugnames, start_date, end_date)
+readr::write_csv(tmp_pt_list, "tmp_pt_list_pos_enteral.csv")
+```
+
+generate dataset for each antibiotic
+```{r}
+for (abx in antibiotic_list_output){
+  print(paste0("Processing antibiotic: ", abx))
+  pt_index_df_ast = get_ast_result(micro_amr, abx)
+  
+  demographics_details = get_demographics(patient_details)
+  
+  abx_history = get_abx_history(antibiotic_courses, antibiotic_list)
+  
+  lookback_recent_limit=ifelse(species_analysis==1, 1, 2)
+  
+  amr_history = get_amr_history(micro_amr, antibiotic_list, bugnames, lookback_recent_limit)
+  
+  micro_history = get_micro_history(micro_samples, micro_positive, bugnames, lookback_recent_limit)
+  
+  out_final=pt_index_df_ast %>% 
+    left_join(demographics_details, by = c("pt", "index_dt")) %>% 
+    left_join(abx_history, by = c("pt", "index_dt")) %>% 
+    left_join(amr_history, by = c("pt", "index_dt")) %>% 
+    left_join(micro_history, by = c("pt", "index_dt")) %>% 
+    mutate( # Add indicator variables from count columns
+      across(
+        matches("time_last|time_any_last"),
+        ~ if_else(is.na(.),0L, 1L),
+        .names = "{.col}_indicator"
+      )
+    ) %>%
+   # mutate(across(contains("time_last"), ~(replace_na(.,365)))) %>%  #fill in missing times as 365
+    mutate(  # fill in missing count as zero
+      across(
+        matches("count") |
+        (matches("abx_courses") & !matches("time_last|time_any_last")),
+        ~ replace_na(., 0)
+      )
+    ) 
+     
+  
+  if(species_analysis==0){
+    out_final=out_final %>% 
+      select(-starts_with("MICRO_SPECIES_ANALYSIS_ONLY_"))
+    
+    write_csv(out_final,paste0("transformed_",abx,".csv"))
+    
+  }else if (species_analysis==1){
+    out_final=out_final %>% 
+      rename_with(~ gsub("MICRO_SPECIES_ANALYSIS_ONLY_", "MICRO_", .), 
+              .cols = contains("MICRO_SPECIES_ANALYSIS_ONLY_"))
+    
+    write_csv(out_final,paste0("transformed_species_",abx,".csv"))
+  }
+  
+}
+```
+
